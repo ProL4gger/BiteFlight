@@ -303,9 +303,10 @@ internal class InternetCalls(
                         report(call, CallState.ACTIVE, "Call in progress")
                     }
                     PeerConnection.PeerConnectionState.DISCONNECTED,
-                    PeerConnection.PeerConnectionState.FAILED,
                     PeerConnection.PeerConnectionState.CLOSED ->
                         finishCall("Call ended")
+                    PeerConnection.PeerConnectionState.FAILED ->
+                        finishCall(if (call.active) "Call ended" else "Couldn't establish an audio connection")
                     else -> Unit
                 }
             }, onError = { if (session === call) finishCall("Couldn't connect the call") })

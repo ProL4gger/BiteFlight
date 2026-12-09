@@ -17,6 +17,7 @@ internal object TurnServers {
 
     fun load(recipient: String, callId: String, done: (Result<List<PeerConnection.IceServer>>) -> Unit) {
         if (BuildConfig.TURN_ENDPOINT.isEmpty()) {
+            Log.w("BiteFlightTurn", "TURN credential endpoint is missing from this build")
             done(Result.success(listOf(stun)))
             return
         }
@@ -33,7 +34,11 @@ internal object TurnServers {
             }
             thread(name = "BiteFlight TURN configuration") {
                 val result = runCatching { request(token, recipient, callId) }
-                Handler(Looper.getMainLooper()).post { done(result) }
+                val servers = result.getOrElse { error ->
+                    Log.w("BiteFlightTurn", failureMessage(error))
+                    emptyList()
+                }
+                Handler(Looper.getMainLooper()).post { done(Result.success(listOf(stun) + servers)) }
             }
         }
     }
@@ -69,7 +74,6 @@ internal object TurnServers {
             val payload = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
             val servers = payload.getJSONArray("iceServers")
             return buildList {
-                add(stun)
                 for (index in 0 until servers.length()) {
                     val server = servers.getJSONObject(index)
                     val urls = when (val entry = server.get("urls")) {
@@ -82,7 +86,10 @@ internal object TurnServers {
                         .setPassword(server.getString("credential"))
                         .createIceServer())
                 }
-            }.also { check(it.size > 1) }
+            }.also {
+                if (it.isEmpty()) throw RelayException("Metered did not provide TURN servers.")
+                Log.d("BiteFlightTurn", "Loaded ${it.size} TURN server configurations")
+            }
         } finally {
             connection.disconnect()
         }

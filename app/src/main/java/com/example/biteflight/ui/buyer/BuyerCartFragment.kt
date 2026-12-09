@@ -13,6 +13,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.example.biteflight.R
 import com.example.biteflight.data.CartManager
+import com.example.biteflight.data.model.CartItem
 
 class BuyerCartFragment : Fragment() {
 
@@ -23,6 +24,7 @@ class BuyerCartFragment : Fragment() {
     private lateinit var btnCheckout: Button
     private lateinit var btnReturnToMenu: Button
     private lateinit var btnClearCart: Button
+    private val displayedItems = mutableListOf<CartItem>()
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -46,38 +48,26 @@ class BuyerCartFragment : Fragment() {
         btnClearCart = view.findViewById(R.id.btnClearCart)
 
         adapter = CartAdapter(
-            CartManager.getItems(),
-            onPlus = { position ->
-                CartManager.increaseQuantity(position)
-                adapter.notifyItemChanged(position)
-                updateCartInfo()
-            },
-            onMinus = { position ->
-                CartManager.decreaseQuantity(position)
-                adapter.notifyDataSetChanged()
-                updateCartInfo()
-            },
-            onRemove = { position ->
-                CartManager.removeItem(position)
-                adapter.notifyDataSetChanged()
-                updateCartInfo()
-            }
+            displayedItems,
+            onPlus = { updateQuantity(it, 1) },
+            onMinus = { updateQuantity(it, -1) },
+            onRemove = { updateQuantity(it, 0) }
         )
 
         recyclerCart.layoutManager = LinearLayoutManager(requireContext())
         recyclerCart.adapter = adapter
 
         btnCheckout.setOnClickListener {
-            if (CartManager.isEmpty()) {
-                Toast.makeText(requireContext(), "Your cart is empty", Toast.LENGTH_SHORT).show()
+            if (CartManager.currentCart?.items.isNullOrEmpty()) {
                 return@setOnClickListener
             }
             startActivity(Intent(requireContext(), CheckoutActivity::class.java))
         }
 
         btnReturnToMenu.setOnClickListener {
-            val sellerId = CartManager.restaurantId
-            val restaurantName = CartManager.restaurantName
+            val cart = CartManager.currentCart
+            val sellerId = cart?.restaurantId
+            val restaurantName = cart?.restaurantName
             if (!sellerId.isNullOrEmpty() && !restaurantName.isNullOrEmpty()) {
                 startActivity(Intent(requireContext(), RestaurantMenuActivity::class.java).apply {
                     putExtra("sellerId", sellerId)
@@ -87,27 +77,44 @@ class BuyerCartFragment : Fragment() {
         }
 
         btnClearCart.setOnClickListener {
-            CartManager.clearCart()
-            adapter.notifyDataSetChanged()
-            updateCartInfo()
-            Toast.makeText(requireContext(), "Cart cleared", Toast.LENGTH_SHORT).show()
+            val cart = CartManager.currentCart ?: return@setOnClickListener
+            CartManager.clearCart(cart, ::showResult)
         }
 
-        updateCartInfo()
+        updateCartInfo(CartManager.State())
+        CartManager.updates.observe(viewLifecycleOwner, ::updateCartInfo)
     }
 
-    override fun onResume() {
-        super.onResume()
-        if (::adapter.isInitialized) {
-            adapter.notifyDataSetChanged()
+    private fun updateQuantity(position: Int, delta: Int) {
+        val item = displayedItems.getOrNull(position) ?: return
+        val cart = CartManager.currentCart ?: return
+        CartManager.updateQuantity(cart, item.meal.id, delta, ::showResult)
+    }
+
+    private fun showResult(result: CartManager.Result) {
+        val context = view?.context ?: return
+        val message = when (result) {
+            CartManager.Result.SUCCESS -> return
+            CartManager.Result.CHANGED -> "Your cart changed. Try again."
+            CartManager.Result.OUT_OF_STOCK -> "This item is out of stock"
+            CartManager.Result.NOT_ENOUGH_STOCK -> "Not enough quantity in stock"
+            else -> "Could not update your cart. Try again."
         }
-        updateCartInfo()
+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
     }
 
-    private fun updateCartInfo() {
-        val view = view ?: return
-        if (CartManager.isEmpty()) {
+    private fun updateCartInfo(state: CartManager.State) {
+        val cart = CartManager.currentCart
+        displayedItems.clear()
+        displayedItems.addAll(cart?.items?.values.orEmpty())
+        adapter.notifyDataSetChanged()
+        if (cart == null || cart.items.isEmpty()) {
             tvEmptyCart.visibility = View.VISIBLE
+            tvEmptyCart.text = when {
+                state.loadFailed -> "Could not load your cart. Reopen the app to try again."
+                cart == null -> "Loading your cart…"
+                else -> "Your cart is empty"
+            }
             tvCartRestaurant.text = "Your Cart"
             tvTotal.text = "Total: EGP 0"
             btnCheckout.isEnabled = false
@@ -115,8 +122,8 @@ class BuyerCartFragment : Fragment() {
             btnClearCart.isEnabled = false
         } else {
             tvEmptyCart.visibility = View.GONE
-            tvCartRestaurant.text = CartManager.restaurantName ?: "Restaurant"
-            tvTotal.text = "Total: EGP ${CartManager.getTotal()}"
+            tvCartRestaurant.text = cart.restaurantName
+            tvTotal.text = "Total: EGP ${cart.total}"
             btnCheckout.isEnabled = true
             btnReturnToMenu.isEnabled = true
             btnClearCart.isEnabled = true

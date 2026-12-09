@@ -60,7 +60,8 @@ class CheckoutActivity : AppCompatActivity() {
         supportActionBar?.title = "Checkout"
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
 
-        if (CartManager.isEmpty()) {
+        val cart = CartManager.currentCart
+        if (cart == null || cart.items.isEmpty()) {
             showMessage("Your cart is empty")
             finish()
             return
@@ -73,14 +74,14 @@ class CheckoutActivity : AppCompatActivity() {
         etDeliveryAddress = findViewById(R.id.etDeliveryAddress)
         btnConfirmOrder = findViewById(R.id.btnConfirmOrder)
 
-        tvRestaurant.text = CartManager.restaurantName ?: "Restaurant"
+        tvRestaurant.text = cart.restaurantName
 
         btnConfirmOrder.isEnabled = false   // enabled once the fee is known
         tvDeliveryFee.text = "Delivery Fee: calculating…"
-        loadCoordinatesAndPrice()
+        loadCoordinatesAndPrice(cart)
 
         val summary = StringBuilder()
-        for (cartItem in CartManager.getItems()) {
+        for (cartItem in cart.items.values) {
             summary.append("${cartItem.meal.name} x${cartItem.quantity}")
             summary.append(" - EGP ${cartItem.meal.price * cartItem.quantity}")
             summary.append("\n")
@@ -101,11 +102,12 @@ class CheckoutActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
 
-            val sellerId = CartManager.restaurantId
-            if (sellerId.isNullOrBlank() || CartManager.isEmpty()) {
-                showMessage("Your cart is empty")
+            if (CartManager.currentCart?.revision != cart.revision) {
+                showMessage("Your cart changed. Open checkout again to review it.")
+                finish()
                 return@setOnClickListener
             }
+            val sellerId = cart.restaurantId
 
             val buyer = FirebaseAuth.getInstance().currentUser
             if (buyer == null) {
@@ -113,7 +115,7 @@ class CheckoutActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
 
-            val requestedItems = CartManager.getItems().map { cartItem ->
+            val requestedItems = cart.items.values.map { cartItem ->
                 RequestedItem(
                     mealId = cartItem.meal.id,
                     sellerId = cartItem.meal.sellerId,
@@ -140,6 +142,7 @@ class CheckoutActivity : AppCompatActivity() {
                 } else {
                     reserveStockAndPlaceOrder(
                         requestedItems = requestedItems,
+                        cart = cart,
                         sellerId = sellerId,
                         buyerId = buyer.uid,
                         deliveryAddress = address,
@@ -153,6 +156,7 @@ class CheckoutActivity : AppCompatActivity() {
 
     private fun reserveStockAndPlaceOrder(
         requestedItems: List<RequestedItem>,
+        cart: CartManager.Cart,
         sellerId: String,
         buyerId: String,
         deliveryAddress: String,
@@ -185,7 +189,7 @@ class CheckoutActivity : AppCompatActivity() {
             id = orderId,
             buyerId = buyerId,
             sellerId = sellerId,
-            restaurantName = CartManager.restaurantName ?: "Restaurant",
+            restaurantName = cart.restaurantName,
             deliveryAddress = deliveryAddress,
             items = orderItems,
             total = grandTotal,
@@ -194,10 +198,16 @@ class CheckoutActivity : AppCompatActivity() {
         )
 
         var stockFailure = "Not enough quantity in stock"
+        var stockReserved = false
 
         menuReference.runTransaction(
             object : Transaction.Handler {
                 override fun doTransaction(currentData: MutableData): Transaction.Result {
+                    stockReserved = false
+                    if (currentData.value == null) {
+                        stockFailure = "The restaurant menu is unavailable"
+                        return Transaction.success(currentData)
+                    }
                     val quantities = mutableMapOf<String, Long>()
 
                     for (item in requestedItems) {
@@ -205,8 +215,13 @@ class CheckoutActivity : AppCompatActivity() {
                         val storedSellerId = mealData.child("sellerId").value as? String
                         val stock = (mealData.child("stockQuantity").value as? Number)?.toLong() ?: 99L
 
-                        if (!storedSellerId.isNullOrBlank() && storedSellerId != item.sellerId) {
+                        val price = (mealData.child("price").value as? Number)?.toDouble()
+                        if (price == null || (!storedSellerId.isNullOrBlank() && storedSellerId != item.sellerId)) {
                             stockFailure = "Item is no longer available"
+                            return Transaction.abort()
+                        }
+                        if (price != item.price) {
+                            stockFailure = "The price of ${item.name} changed. Remove it and add it again."
                             return Transaction.abort()
                         }
                         if (stock <= 0L) {
@@ -225,6 +240,7 @@ class CheckoutActivity : AppCompatActivity() {
                         currentData.child(item.mealId).child("stockQuantity").value = existingStock - item.quantity.toLong()
                     }
 
+                    stockReserved = true
                     return Transaction.success(currentData)
                 }
 
@@ -233,7 +249,7 @@ class CheckoutActivity : AppCompatActivity() {
                         finishWithError("Could not update stock: ${error.message}")
                         return
                     }
-                    if (!committed) {
+                    if (!committed || !stockReserved) {
                         finishWithError(stockFailure)
                         return
                     }
@@ -251,19 +267,22 @@ class CheckoutActivity : AppCompatActivity() {
                         )
                     ))
                         .addOnSuccessListener {
-
-                            // Online rider dashboards claim the waiting queue entry.
-                            CartManager.clearCart()
-                            placingOrder = false
-
-                            if (!isFinishing && !isDestroyed) {
-                                showMessage("Order placed successfully!")
-                                val intent = Intent(this@CheckoutActivity, MainActivity::class.java).apply {
-                                    putExtra("targetTab", 2)
-                                    addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            if (FirebaseAuth.getInstance().currentUser?.uid != buyerId) return@addOnSuccessListener
+                            CartManager.clearCart(cart) { result ->
+                                placingOrder = false
+                                if (!isFinishing && !isDestroyed) {
+                                    showMessage(when (result) {
+                                        CartManager.Result.SUCCESS -> "Order placed successfully!"
+                                        CartManager.Result.CHANGED -> "Order placed. Your cart has newer changes."
+                                        else -> "Order placed. Could not clear the cart."
+                                    })
+                                    val intent = Intent(this@CheckoutActivity, MainActivity::class.java).apply {
+                                        putExtra("targetTab", 2)
+                                        addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                                    }
+                                    startActivity(intent)
+                                    finish()
                                 }
-                                startActivity(intent)
-                                finish()
                             }
                         }
                         .addOnFailureListener { saveError ->
@@ -318,9 +337,9 @@ class CheckoutActivity : AppCompatActivity() {
     }
 
     /** Loads the restaurant's and buyer's saved coordinates, then computes the delivery fee. */
-    private fun loadCoordinatesAndPrice() {
+    private fun loadCoordinatesAndPrice(cart: CartManager.Cart) {
         val buyerUid = FirebaseAuth.getInstance().currentUser?.uid
-        val sellerId = CartManager.restaurantId
+        val sellerId = cart.restaurantId
         if (buyerUid == null || sellerId.isNullOrBlank()) {
             tvDeliveryFee.text = "Could not determine delivery locations"
             return
@@ -358,7 +377,7 @@ class CheckoutActivity : AppCompatActivity() {
                 }
 
                 deliveryFee = DeliveryCalculator.calculateFee(distanceKm)
-                val itemsTotal = CartManager.getTotal()
+                val itemsTotal = cart.total
                 tvDeliveryFee.text = "Delivery Fee: EGP $deliveryFee (${String.format("%.1f", distanceKm)} km)"
                 tvTotal.text = "Total: EGP ${itemsTotal + deliveryFee} (Items: $itemsTotal + Delivery: $deliveryFee)"
                 btnConfirmOrder.isEnabled = true

@@ -242,7 +242,6 @@ class RestaurantMenuActivity : AppCompatActivity() {
 
         // First check whether restaurant accepts orders.
         RestaurantGate.check(sellerId) { error ->
-            checkingAvailability = false
             if (isFinishing || isDestroyed) return@check
             if (error != null) {
 
@@ -256,13 +255,12 @@ class RestaurantMenuActivity : AppCompatActivity() {
             // Then retrieve current stock from Firebase.
             checkCurrentStock(meal) { currentMeal ->
 
-                checkingAvailability = false
-
                 if (isFinishing || isDestroyed) {
                     return@checkCurrentStock
                 }
 
                 if (currentMeal == null) {
+                    checkingAvailability = false
                     return@checkCurrentStock
                 }
 
@@ -328,99 +326,87 @@ class RestaurantMenuActivity : AppCompatActivity() {
     private fun addAvailableMeal(
         meal: Meal,
         sellerId: String,
-        restaurantName: String
+        restaurantName: String,
+        replaceRevision: String? = null
     ) {
 
-        if (meal.stockQuantity <= 0) {
-            showOutOfStock(meal.name)
+        CartManager.addItem(meal, sellerId, restaurantName, replaceRevision) { result ->
+            checkingAvailability = false
+            if (isFinishing || isDestroyed) return@addItem
+            if (result == CartManager.Result.DIFFERENT_RESTAURANT) {
+                confirmCartReplacement(meal, sellerId, restaurantName)
+            } else {
+                handleAddResult(result, meal)
+            }
+        }
+    }
+
+    private fun confirmCartReplacement(meal: Meal, sellerId: String, restaurantName: String) {
+        val cart = CartManager.currentCart
+        if (cart == null || cart.items.isEmpty() || cart.restaurantId == sellerId) {
+            handleAddResult(CartManager.Result.CHANGED, meal)
             return
         }
-
-        if (CartManager.canAddFromRestaurant(sellerId)) {
-
-            // CartManager checks the cart quantity
-            // against the latest stock fetched above.
-            val result = CartManager.addItem(
-                meal,
-                sellerId,
-                restaurantName
+        AlertDialog.Builder(this)
+            .setTitle("Different Restaurant")
+            .setMessage(
+                "Your cart contains items from " +
+                        "${cart.restaurantName}. " +
+                        "To order from $restaurantName, " +
+                        "you must discard your current cart."
             )
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Start New Cart") { _, _ ->
 
-            handleAddResult(result, meal)
+                if (checkingAvailability) {
+                    return@setPositiveButton
+                }
 
-        } else {
+                checkingAvailability = true
 
-            AlertDialog.Builder(this)
-                .setTitle("Different Restaurant")
-                .setMessage(
-                    "Your cart contains items from " +
-                            "${CartManager.restaurantName}. " +
-                            "To order from $restaurantName, " +
-                            "you must discard your current cart."
-                )
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Start New Cart") { _, _ ->
+                RestaurantGate.check(sellerId) { error ->
 
-                    if (checkingAvailability) {
-                        return@setPositiveButton
+                    if (isFinishing || isDestroyed) {
+                        checkingAvailability = false
+                        return@check
                     }
 
-                    checkingAvailability = true
+                    if (error != null) {
+                        checkingAvailability = false
 
-                    RestaurantGate.check(sellerId) { error ->
+                        Toast.makeText(this, error, Toast.LENGTH_LONG).show()
+
+                        return@check
+                    }
+
+                    // Recheck stock before replacing cart.
+                    checkCurrentStock(meal) { latestMeal ->
 
                         if (isFinishing || isDestroyed) {
-                            checkingAvailability = false
-                            return@check
+                            return@checkCurrentStock
                         }
 
-                        if (error != null) {
+                        if (latestMeal == null) {
                             checkingAvailability = false
-
-                            Toast.makeText(this, error, Toast.LENGTH_LONG).show()
-
-                            return@check
+                            return@checkCurrentStock
                         }
 
-                        // Recheck stock before replacing cart.
-                        checkCurrentStock(meal) { latestMeal ->
-
-                            checkingAvailability = false
-
-                            if (isFinishing || isDestroyed) {
-                                return@checkCurrentStock
-                            }
-
-                            if (latestMeal == null) {
-                                return@checkCurrentStock
-                            }
-
-                            // Stock is available, so replace cart.
-                            CartManager.clearCart()
-
-                            val result = CartManager.addItem(
-                                latestMeal,
-                                sellerId,
-                                restaurantName
-                            )
-
-                            handleAddResult(result, latestMeal)
-                        }
+                        addAvailableMeal(latestMeal, sellerId, restaurantName, cart.revision)
                     }
                 }
-                .show()
-        }
+            }
+            .show()
     }
 
     // HANDLE CART MANAGER RESULTS
     private fun handleAddResult(
-        result: CartManager.AddResult,
+        result: CartManager.Result,
         meal: Meal
     ) {
 
         when (result) {
 
-            CartManager.AddResult.SUCCESS -> {
+            CartManager.Result.SUCCESS -> {
 
                 Toast.makeText(
                     this,
@@ -431,12 +417,12 @@ class RestaurantMenuActivity : AppCompatActivity() {
                 openCart()
             }
 
-            CartManager.AddResult.OUT_OF_STOCK -> {
+            CartManager.Result.OUT_OF_STOCK -> {
 
                 showOutOfStock(meal.name)
             }
 
-            CartManager.AddResult.NOT_ENOUGH_STOCK -> {
+            CartManager.Result.NOT_ENOUGH_STOCK -> {
 
                 Toast.makeText(
                     this,
@@ -445,14 +431,11 @@ class RestaurantMenuActivity : AppCompatActivity() {
                 ).show()
             }
 
-            CartManager.AddResult.DIFFERENT_RESTAURANT -> {
+            CartManager.Result.CHANGED, CartManager.Result.DIFFERENT_RESTAURANT ->
+                Toast.makeText(this, "Your cart changed. Try again.", Toast.LENGTH_SHORT).show()
 
-                Toast.makeText(
-                    this,
-                    "Your cart contains items from another restaurant",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
+            CartManager.Result.UNAVAILABLE ->
+                Toast.makeText(this, "Could not update your cart. Try again.", Toast.LENGTH_SHORT).show()
         }
     }
 

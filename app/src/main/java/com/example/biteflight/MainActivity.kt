@@ -17,6 +17,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
 import androidx.viewpager2.widget.ViewPager2
 import com.example.biteflight.data.model.User
+import com.example.biteflight.data.CartManager
 import com.example.biteflight.data.repository.AuthRepository
 import com.example.biteflight.ui.auth.LoginActivity
 import com.example.biteflight.ui.buyer.BuyerNavigation
@@ -136,6 +137,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupBuyerWorkflow() {
         buyerReady = true
+        CartManager.start()
         if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) startOrderAlerts()
 
         if (
@@ -192,6 +194,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        if (buyerReady) CartManager.start()
         startOrderAlerts()
     }
 
@@ -236,6 +239,7 @@ class MainActivity : AppCompatActivity() {
                         "Log Out" -> {
                             buyerReady = false
                             orderAlerts.stop()
+                            CartManager.stop()
                             FirebaseAuth.getInstance().signOut()
                             redirectToLogin()
                         }

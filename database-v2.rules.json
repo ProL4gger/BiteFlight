@@ -154,6 +154,25 @@
         }
       }
     },
+    "buyerCarts": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid && root.child('users/buyers').child($uid).exists()",
+        ".write": "auth != null && auth.uid === $uid && root.child('users/buyers').child($uid).exists()",
+        ".validate": "newData.hasChildren(['restaurantId', 'restaurantName', 'revision', 'items'])",
+        "restaurantId": { ".validate": "newData.isString() && newData.val().length > 0" },
+        "restaurantName": { ".validate": "newData.isString()" },
+        "revision": { ".validate": "newData.isString() && newData.val().length === 36" },
+        "items": {
+          "$mealId": {
+            ".validate": "newData.hasChildren(['meal', 'quantity'])",
+            "quantity": { ".validate": "newData.isNumber() && newData.val() > 0 && newData.val() <= 2147483647 && newData.val() % 1 === 0" },
+            "meal": { ".validate": "newData.hasChildren(['id', 'name', 'price', 'sellerId', 'stockQuantity']) && newData.child('id').val() === $mealId && newData.child('sellerId').val() === newData.parent().parent().parent().child('restaurantId').val() && newData.child('name').isString() && newData.child('price').isNumber() && newData.child('price').val() >= 0 && newData.child('stockQuantity').isNumber()" },
+            "$other": { ".validate": false }
+          }
+        },
+        "$other": { ".validate": false }
+      }
+    },
     "buyerOrders": {
       "$buyerId": {
         ".read": "auth != null && auth.uid === $buyerId",

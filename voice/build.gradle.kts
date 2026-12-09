@@ -1,14 +1,10 @@
-import java.util.Properties
-
 plugins {
     alias(libs.plugins.android.library)
 }
 
-val voiceProperties = Properties()
-rootProject.file("local.properties").takeIf { it.isFile }?.inputStream()?.use(voiceProperties::load)
-val turnEndpoint = voiceProperties.getProperty("biteflight.turnEndpoint", "")
-require(turnEndpoint.isEmpty() || Regex("https://[A-Za-z0-9.-]+(?:/[A-Za-z0-9/_-]*)?").matches(turnEndpoint)) {
-    "biteflight.turnEndpoint must be an HTTPS URL"
+val turnEndpoint = providers.gradleProperty("biteflight.turnEndpoint").orNull.orEmpty()
+require(Regex("https://[A-Za-z0-9.-]+(?:/[A-Za-z0-9/_-]*)?").matches(turnEndpoint)) {
+    "Set biteflight.turnEndpoint to the HTTPS URL of the TURN credential worker."
 }
 
 android {

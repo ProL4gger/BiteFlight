@@ -19,6 +19,7 @@ import androidx.viewpager2.widget.ViewPager2
 import com.example.biteflight.R
 import com.example.biteflight.ui.auth.LoginActivity
 import com.example.biteflight.utils.SellerOrderAlerts
+import com.example.biteflight.voice.VoiceCallActivity
 import com.google.firebase.auth.FirebaseAuth
 
 class SellerDashboardActivity : AppCompatActivity() {
@@ -60,6 +61,9 @@ class SellerDashboardActivity : AppCompatActivity() {
         setCurrentOrdersAvailable(false)
         findViewById<View>(R.id.btnSellerCurrentOrders).setOnClickListener {
             startActivity(Intent(this, SellerCurrentOrdersActivity::class.java))
+        }
+        findViewById<View>(R.id.btnManualCall).setOnClickListener {
+            startActivity(Intent(this, VoiceCallActivity::class.java))
         }
 
         val btnEdit = findViewById<ImageButton>(R.id.btnEdit)

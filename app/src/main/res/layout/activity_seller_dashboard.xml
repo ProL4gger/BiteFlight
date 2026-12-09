@@ -28,15 +28,6 @@
             android:padding="12dp"
             app:srcCompat="@drawable/ic_seller_orders"
             app:tint="@android:color/white" />
-        <androidx.appcompat.widget.AppCompatImageButton
-            android:id="@+id/btnManualCall"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/manual_call"
-            android:padding="12dp"
-            app:srcCompat="@drawable/ic_voice_call"
-            app:tint="@color/primary"/>
         <androidx.appcompat.widget.AppCompatImageButton android:id="@+id/btnEdit" android:layout_width="48dp" android:layout_height="48dp" android:background="?attr/selectableItemBackgroundBorderless" android:padding="12dp" android:contentDescription="Profile and settings" app:srcCompat="@drawable/ic_settings" app:tint="@color/primary"/>
     </LinearLayout>
 

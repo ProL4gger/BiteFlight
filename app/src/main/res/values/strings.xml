@@ -17,7 +17,6 @@
     <string name="seller_order_notification_body">Order #%1$s has arrived. Tap to view your orders.</string>
     <string name="seller_order_notification_permission">Enable notifications in Settings to receive incoming order alerts.</string>
     <string name="current_order">Current order</string>
-    <string name="manual_call">Manual IP call</string>
     <string name="no_current_order">No current order</string>
     <string name="current_order_loading">Loading your current order…</string>
     <string name="current_order_error">Couldn’t load your current order</string>

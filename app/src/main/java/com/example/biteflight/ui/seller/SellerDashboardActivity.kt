@@ -33,7 +33,7 @@ class SellerDashboardActivity : AppCompatActivity() {
     private val notificationPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (!granted) {
+        if (!granted && FirebaseAuth.getInstance().currentUser != null) {
             Toast.makeText(this, R.string.seller_order_notification_permission, Toast.LENGTH_LONG).show()
         }
     }
@@ -74,6 +74,7 @@ class SellerDashboardActivity : AppCompatActivity() {
                     "About Us" -> Toast.makeText(this, "About Us", Toast.LENGTH_SHORT).show()
                     "Support" -> Toast.makeText(this, "Support", Toast.LENGTH_SHORT).show()
                     "Log Out" -> {
+                        orderAlerts.stop()
                         FirebaseAuth.getInstance().signOut()
                         val intent = Intent(this, LoginActivity::class.java).apply {
                             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK

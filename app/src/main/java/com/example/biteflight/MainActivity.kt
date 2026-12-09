@@ -40,7 +40,7 @@ class MainActivity : AppCompatActivity() {
     private val notificationPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (!granted) {
+        if (!granted && buyerReady && FirebaseAuth.getInstance().currentUser != null) {
             Toast.makeText(
                 this,
                 "Enable notifications in Settings for delivery alerts",
@@ -234,6 +234,8 @@ class MainActivity : AppCompatActivity() {
                 setOnMenuItemClickListener { item ->
                     when (item.title.toString()) {
                         "Log Out" -> {
+                            buyerReady = false
+                            orderAlerts.stop()
                             FirebaseAuth.getInstance().signOut()
                             redirectToLogin()
                         }

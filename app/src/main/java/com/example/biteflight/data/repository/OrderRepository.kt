@@ -3,6 +3,7 @@ package com.example.biteflight.data.repository
 import com.example.biteflight.data.model.Order
 import com.google.android.gms.tasks.Task
 import com.google.android.gms.tasks.Tasks
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.FirebaseDatabase
 import com.google.firebase.database.DatabaseReference
@@ -16,14 +17,17 @@ object OrderRepository {
         onOrders: (List<Order>) -> Unit,
         onError: (String) -> Unit
     ): () -> Unit {
+        val auth = FirebaseAuth.getInstance()
         val database = FirebaseDatabase.getInstance()
         val index = database.getReference("buyerOrders").child(buyerId)
         val subscriptions = mutableMapOf<String, Pair<DatabaseReference, ValueEventListener>>()
         val sellers = mutableMapOf<String, String>()
         val orders = mutableMapOf<String, Order>()
         var active = true
+        fun canDeliverUpdates() = active && auth.currentUser?.uid == buyerId
+
         fun publish() {
-            if (active) onOrders(orders.values.sortedByDescending { it.createdAt })
+            if (canDeliverUpdates()) onOrders(orders.values.sortedByDescending { it.createdAt })
         }
         fun clearOrders() {
             subscriptions.values.forEach { (ref, listener) -> ref.removeEventListener(listener) }
@@ -33,7 +37,7 @@ object OrderRepository {
         }
         val listener = object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
-                if (!active) return
+                if (!canDeliverUpdates()) return
                 val entries = snapshot.children.mapNotNull { entry ->
                     val id = entry.key ?: return@mapNotNull null
                     val seller = entry.getValue(String::class.java) ?: return@mapNotNull null
@@ -51,14 +55,14 @@ object OrderRepository {
                     val ref = database.getReference("orders").child(seller).child(id)
                     val observer = object : ValueEventListener {
                         override fun onDataChange(orderSnapshot: DataSnapshot) {
-                            if (!active || sellers[id] != seller) return
+                            if (!canDeliverUpdates() || sellers[id] != seller) return
                             val order = orderSnapshot.getValue(Order::class.java)
                             if (order != null && order.buyerId == buyerId) orders[id] = order
                             else orders.remove(id)
                             publish()
                         }
                         override fun onCancelled(error: DatabaseError) {
-                            if (!active || sellers[id] != seller) return
+                            if (!canDeliverUpdates() || sellers[id] != seller) return
                             orders.remove(id)
                             publish()
                             onError(error.message)
@@ -73,6 +77,7 @@ object OrderRepository {
             override fun onCancelled(error: DatabaseError) {
                 if (!active) return
                 clearOrders()
+                if (!canDeliverUpdates()) return
                 publish()
                 onError(error.message)
             }

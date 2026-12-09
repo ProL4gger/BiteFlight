@@ -60,10 +60,12 @@ class SellerOrderListFragment : Fragment() {
     }
 
     private fun loadSellerOrders() {
-        val seller = FirebaseAuth.getInstance().currentUser ?: return
+        val auth = FirebaseAuth.getInstance()
+        val seller = auth.currentUser ?: return
         ordersRef = FirebaseDatabase.getInstance().getReference("orders").child(seller.uid)
         ordersListener = object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
+                if (ordersListener !== this || auth.currentUser?.uid != seller.uid) return
                 orderList.clear()
                 for (orderSnapshot in snapshot.children) {
                     val order = orderSnapshot.getValue(Order::class.java)
@@ -77,6 +79,7 @@ class SellerOrderListFragment : Fragment() {
                 }
             }
             override fun onCancelled(error: DatabaseError) {
+                if (ordersListener !== this || auth.currentUser?.uid != seller.uid) return
                 orderList.clear()
                 adapter.notifyDataSetChanged()
                 context?.let { Toast.makeText(it, error.message, Toast.LENGTH_LONG).show() }

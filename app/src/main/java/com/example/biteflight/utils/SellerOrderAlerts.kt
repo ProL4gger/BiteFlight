@@ -37,7 +37,7 @@ class SellerOrderAlerts(private val context: Context) {
             }
 
             override fun onCancelled(error: DatabaseError) {
-                if (!active) return
+                if (!active || auth.currentUser?.uid != sellerId) return
                 onCurrentOrdersChanged(false)
                 Log.w("SellerOrderAlerts", "Could not watch seller orders", error.toException())
             }

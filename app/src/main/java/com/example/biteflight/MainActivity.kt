@@ -28,6 +28,7 @@ import com.example.biteflight.ui.buyer.CurrentOrderActivity
 import com.example.biteflight.data.model.isCurrentOrder
 import androidx.lifecycle.Lifecycle
 import com.example.biteflight.utils.Resource
+import com.example.biteflight.voice.VoiceCallActivity
 import com.google.firebase.auth.FirebaseAuth
 
 class MainActivity : AppCompatActivity() {
@@ -137,6 +138,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupBuyerWorkflow() {
         buyerReady = true
+        findViewById<View>(R.id.btnManualCall).apply {
+            visibility = View.VISIBLE
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, VoiceCallActivity::class.java))
+            }
+        }
         CartManager.start()
         if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) startOrderAlerts()
 

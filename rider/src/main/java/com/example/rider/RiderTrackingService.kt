@@ -15,6 +15,8 @@ import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
 import com.google.android.gms.location.*
 import com.google.android.gms.tasks.CancellationTokenSource
+import com.google.android.gms.tasks.Task
+import com.google.android.gms.tasks.Tasks
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.database.*
 
@@ -35,9 +37,11 @@ class RiderTrackingService : Service() {
     companion object {
         const val ACTION_START = "com.example.rider.START_TRACKING"
         const val ACTION_STOP = "com.example.rider.STOP_TRACKING"
+        const val ACTION_LOGOUT = "com.example.rider.LOGOUT"
         const val ACTION_REFRESH = "com.example.rider.REFRESH_TRACKING"
         private const val CHANNEL_ID = "rider_tracking"
         private const val NOTIFICATION_ID = 1001
+        private const val LOGOUT_TIMEOUT_MS = 3_000L
         private val mutableState = MutableLiveData(TrackingState())
         val state: LiveData<TrackingState> = mutableState
     }
@@ -57,6 +61,7 @@ class RiderTrackingService : Service() {
     private var stopping = false
     private var endingShift = false
     private var stopChecking = false
+    private var logoutUid: String? = null
     private var writing = false
     private var generation = 0
     private var presenceMayExist = false
@@ -93,6 +98,7 @@ class RiderTrackingService : Service() {
         when (intent?.action) {
             ACTION_START -> if (!initialized) beginShift()
             ACTION_STOP -> if (initialized) requestStop()
+            ACTION_LOGOUT -> requestLogout()
             ACTION_REFRESH -> if (initialized && !stopping && !failed) requestFreshLocation()
             else -> if (!initialized) stopSelf()
         }
@@ -289,81 +295,119 @@ class RiderTrackingService : Service() {
             return
         }
         stopChecking = true
-        // Publish offline before checking the lock: rules reject any new reservation
-        // once presence is offline. Existing assignments still block ending a shift.
         endingShift = true
         generation++
         writing = false
-        val offline = presence?.updateChildren(mapOf("online" to false, "updatedAt" to ServerValue.TIMESTAMP))
-        if (offline == null) {
-            stopChecking = false
-            endingShift = false
-            return
-        }
-        offline.continueWithTask { task ->
+        current = current.copy(stopping = true, online = false, status = "GOING OFFLINE", error = null)
+        publish()
+        markOffline().continueWithTask { task ->
             if (!task.isSuccessful) throw task.exception ?: IllegalStateException("Could not save offline status")
-            database.getReference("delivery/riders").child(uid!!).child("currentOrderId").get()
+            handBackDelivery(requireNotNull(uid))
         }
             .addOnSuccessListener {
                 stopChecking = false
-                if (destroyed) return@addOnSuccessListener
-                if (!it.getValue(String::class.java).isNullOrBlank()) {
-                    endingShift = false
-                    current = current.copy(error = "Finish your delivery before going offline")
-                    publish()
-                    requestFreshLocation()
-                } else stopShift()
+                if (destroyed || logoutUid != null) return@addOnSuccessListener
+                presenceMayExist = false
+                stopSelf()
             }
             .addOnFailureListener {
                 stopChecking = false
-                if (!destroyed) {
+                if (!destroyed && logoutUid == null) {
                     endingShift = false
-                    current = current.copy(error = "Could not verify delivery status: ${it.localizedMessage}")
+                    current = current.copy(stopping = false,
+                        error = "Could not go offline: ${it.localizedMessage}")
                     publish()
                     requestFreshLocation()
                 }
             }
     }
 
-    private fun stopShift() {
+    private fun handBackDelivery(riderId: String): Task<Void> {
+        val lock = database.getReference("delivery/riders").child(riderId)
+        return lock.get().onSuccessTask { assignment ->
+            if (destroyed || logoutUid != null || !assignment.exists()) return@onSuccessTask Tasks.forResult(null)
+            val orderId = requireNotNull(assignment.child("currentOrderId").getValue(String::class.java))
+            val sellerId = requireNotNull(assignment.child("sellerId").getValue(String::class.java))
+            val orderPath = "orders/$sellerId/$orderId"
+            database.getReference(orderPath).get().onSuccessTask orderRead@{ order ->
+                if (destroyed || logoutUid != null) return@orderRead Tasks.forResult(null)
+                val status = order.child("status").value
+                if (order.child("riderId").value != riderId || status == "DELIVERED" || status == "COMPLETED") {
+                    return@orderRead lock.removeValue()
+                }
+                val afterPickup = status == "PICKED_UP" || status == "IN_AREA"
+                val pickup = if (afterPickup) {
+                    database.getReference("riderPresence").child(riderId).get()
+                } else database.getReference("restaurants").child(sellerId).get()
+                pickup.onSuccessTask pickupRead@{ location ->
+                    if (destroyed || logoutUid != null) return@pickupRead Tasks.forResult(null)
+                    val latitude = location.child(if (afterPickup) "latitude" else "lat").value as? Number
+                    val longitude = location.child(if (afterPickup) "longitude" else "lng").value as? Number
+                    require(latitude != null && longitude != null) { "Pickup location unavailable for reassignment" }
+                    database.reference.updateChildren(mapOf(
+                        "$orderPath/riderId" to null,
+                        "$orderPath/updatedAt" to ServerValue.TIMESTAMP,
+                        "delivery/riders/$riderId" to null,
+                        "deliveryQueue/$orderId" to mapOf(
+                            "sellerId" to sellerId,
+                            "buyerId" to requireNotNull(order.child("buyerId").value),
+                            "pickupLat" to latitude,
+                            "pickupLng" to longitude,
+                            "handoff" to afterPickup,
+                            "createdAt" to ServerValue.TIMESTAMP
+                        )
+                    ))
+                }
+            }
+        }
+    }
+
+    private fun requestLogout() {
+        if (logoutUid != null) return
+        val account = auth.currentUser?.uid
+        if (account == null) {
+            stopSelf()
+            return
+        }
+        logoutUid = account
+        if (!initialized) {
+            presence = database.getReference("riderPresence").child(account)
+        }
+
+        // Give presence cleanup a chance to reach Firebase without holding
+        // the session open if the connection drops or the write stalls.
+        handler.postDelayed({ stopSelf() }, LOGOUT_TIMEOUT_MS)
+        stopForLogout()
+    }
+
+    private fun stopForLogout() {
         stopping = true
         endingShift = true
         generation++
         locationClient.removeLocationUpdates(callback)
         currentLocationToken?.cancel()
         handler.removeCallbacks(freshnessWatch)
-        current = current.copy(stopping = true, status = "GOING OFFLINE", error = null)
+        current = current.copy(stopping = true, online = false, status = "GOING OFFLINE", error = null)
         publish()
-        val location = lastFix
-        if (presenceMayExist && location != null) {
-            writeOfflineAndStop(presenceData(location, false))
-        } else {
-            // A previous app session may have left a presence record. Clear it
-            // without creating an invalid record when GPS has not arrived yet.
-            presence?.get()?.addOnSuccessListener { snapshot ->
-                if (destroyed || failed) return@addOnSuccessListener
-                if (snapshot.exists()) writeOfflineAndStop(mapOf(
-                    "online" to false, "updatedAt" to ServerValue.TIMESTAMP
-                )) else stopSelf()
-            }?.addOnFailureListener { if (!destroyed && !failed) offlineSaveFailed() }
+        if (initialized && !connected) {
+            stopSelf()
+            return
         }
-    }
-
-    private fun writeOfflineAndStop(data: Map<String, Any>) {
-        presence?.updateChildren(data)?.addOnCompleteListener { task ->
+        markOffline().addOnCompleteListener { task ->
             if (destroyed) return@addOnCompleteListener
-            if (task.isSuccessful) {
-                presenceMayExist = false
-                stopSelf()
-            } else offlineSaveFailed()
+            if (task.isSuccessful) presenceMayExist = false
+            stopSelf()
         }
     }
 
-    private fun offlineSaveFailed() {
-        stopping = false
-        current = current.copy(stopping = false, online = false,
-            status = "STATUS SAVE FAILED", error = "Could not save offline status. Tap Go Offline to retry.")
-        publish()
+    private fun markOffline(): Task<Void> {
+        val ref = requireNotNull(presence)
+        val location = lastFix
+        if (presenceMayExist && location != null) return ref.updateChildren(presenceData(location, false))
+        return ref.get().onSuccessTask { snapshot ->
+            if (destroyed || !snapshot.exists()) Tasks.forResult(null)
+            else ref.updateChildren(mapOf("online" to false, "updatedAt" to ServerValue.TIMESTAMP))
+        }
     }
 
     private fun fail(message: String) {
@@ -431,8 +475,9 @@ class RiderTrackingService : Service() {
             if (presenceMayExist) presence?.updateChildren(presenceData(location, false))
                 ?.addOnFailureListener { Log.w("RiderTracking", "Offline cleanup failed", it) }
         }
-        mutableState.value = current.copy(running = false, online = false, stopping = false, status = "OFFLINE")
         stopForeground(STOP_FOREGROUND_REMOVE)
+        mutableState.value = current.copy(running = false, online = false, stopping = false, status = "OFFLINE")
+        if (logoutUid != null && auth.currentUser?.uid == logoutUid) auth.signOut()
         super.onDestroy()
     }
 }

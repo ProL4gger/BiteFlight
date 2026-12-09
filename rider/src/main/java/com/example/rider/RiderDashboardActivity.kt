@@ -39,14 +39,19 @@ class RiderDashboardActivity : AppCompatActivity() {
     private var jobListener: ValueEventListener? = null
     private var currentOrderId: String? = null
     private var currentSellerId: String? = null
+    private var handoffLocation: String? = null
     private var deliveries: RiderDeliveryRepository? = null
     private var nextStage: String? = null
     private var updatingStage = false
     private val stages = listOf("ASSIGNED", "WAITING_AT_RESTAURANT", "PICKED_UP", "IN_AREA", "DELIVERED")
+    private val authListener = FirebaseAuth.AuthStateListener {
+        if (it.currentUser == null && !isFinishing && !isDestroyed) openLogin()
+    }
 
     private val locationPermission = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
+        if (logoutRequested || auth.currentUser == null) return@registerForActivityResult
         if (result.values.any { it }) requestNotificationAndStart()
         else {
             startRequested = false
@@ -57,6 +62,7 @@ class RiderDashboardActivity : AppCompatActivity() {
     private val notificationPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
+        if (logoutRequested || auth.currentUser == null) return@registerForActivityResult
         if (!granted) showMessage("Enable notifications in Settings to see your tracking notification")
         startTracking()
     }
@@ -70,6 +76,7 @@ class RiderDashboardActivity : AppCompatActivity() {
         }
         setContentView(R.layout.activity_rider_dashboard)
         findViewById<Button>(R.id.btnCallBuyer).setOnClickListener {
+            if (logoutRequested || auth.currentUser?.uid != uid) return@setOnClickListener
             val orderId = currentOrderId
             val sellerId = currentSellerId
             if (orderId.isNullOrBlank() || sellerId.isNullOrBlank()) {
@@ -78,6 +85,7 @@ class RiderDashboardActivity : AppCompatActivity() {
             }
             FirebaseDatabase.getInstance().getReference("orders").child(sellerId).child(orderId).child("buyerId").get()
                 .addOnSuccessListener { snap ->
+                    if (logoutRequested || auth.currentUser?.uid != uid || isFinishing) return@addOnSuccessListener
                     val buyerId = snap.getValue(String::class.java)
                     if (!buyerId.isNullOrBlank()) {
                         VoiceCallActivity.startOrderCall(this, sellerId, orderId, buyerId, "Customer")
@@ -87,6 +95,7 @@ class RiderDashboardActivity : AppCompatActivity() {
                 }
         }
         findViewById<Button>(R.id.btnCallSeller).setOnClickListener {
+            if (logoutRequested || auth.currentUser?.uid != uid) return@setOnClickListener
             val orderId = currentOrderId
             val sellerId = currentSellerId
             if (orderId.isNullOrBlank() || sellerId.isNullOrBlank()) {
@@ -103,7 +112,7 @@ class RiderDashboardActivity : AppCompatActivity() {
         btnLogout = findViewById(R.id.btnLogout)
         btnDeliveryStage = findViewById(R.id.btnDeliveryStage)
         deliveries = RiderDeliveryRepository(uid) { message ->
-            if (!isFinishing && !isDestroyed) showMessage(message)
+            if (!logoutRequested && !isFinishing && !isDestroyed) showMessage(message)
         }
         btnDeliveryStage.setOnClickListener {
             val orderId = currentOrderId ?: return@setOnClickListener
@@ -120,18 +129,17 @@ class RiderDashboardActivity : AppCompatActivity() {
             if (state.running) sendCommand(RiderTrackingService.ACTION_STOP) else requestOnline()
         }
         btnRefresh.setOnClickListener { sendCommand(RiderTrackingService.ACTION_REFRESH) }
-        btnLogout.setOnClickListener {
-            if (state.running) {
-                logoutRequested = true
-                sendCommand(RiderTrackingService.ACTION_STOP)
-            } else finishLogout()
-        }
+        btnLogout.setOnClickListener { requestLogout() }
         assignmentRef = FirebaseDatabase.getInstance()
             .getReference("delivery/riders").child(uid)
         assignmentListener = object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
+                if (logoutRequested || auth.currentUser?.uid != uid) return
                 val orderId = snapshot.child("currentOrderId").getValue(String::class.java)
                 currentSellerId = snapshot.child("sellerId").getValue(String::class.java)
+                val latitude = snapshot.child("handoffLat").value as? Number
+                val longitude = snapshot.child("handoffLng").value as? Number
+                handoffLocation = if (latitude != null && longitude != null) "$latitude, $longitude" else null
                 assignmentLoaded = true
                 isBusy = !orderId.isNullOrBlank()
                 tvOrder.text = if (isBusy) "Assigned Order: $orderId" else "No orders assigned yet"
@@ -139,6 +147,7 @@ class RiderDashboardActivity : AppCompatActivity() {
                 updateUI()
             }
             override fun onCancelled(error: DatabaseError) {
+                if (logoutRequested || auth.currentUser?.uid != uid) return
                 assignmentLoaded = false
                 observeDelivery(null)
                 tvOrder.text = "Unable to load assignments: ${error.message}"
@@ -146,16 +155,16 @@ class RiderDashboardActivity : AppCompatActivity() {
             }
         }
         assignmentRef?.addValueEventListener(assignmentListener!!)
+        auth.addAuthStateListener(authListener)
         RiderTrackingService.state.observe(this) { next ->
             if (next.uid != null && next.uid != auth.currentUser?.uid) return@observe
             state = next
             if (next.running || next.error != null) startRequested = false
-            if (next.error != null && next.error != lastError) {
-                logoutRequested = false
+            if (!logoutRequested && next.error != null && next.error != lastError) {
                 showMessage(next.error)
             }
             lastError = next.error
-            if (logoutRequested && !next.running) finishLogout() else updateUI()
+            updateUI()
         }
         updateUI()
     }
@@ -189,7 +198,7 @@ class RiderDashboardActivity : AppCompatActivity() {
         jobRef = FirebaseDatabase.getInstance().getReference("orders").child(seller).child(orderId)
         jobListener = object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
-                if (currentOrderId != orderId) return
+                if (logoutRequested || currentOrderId != orderId || auth.currentUser == null) return
                 if (!snapshot.exists() || snapshot.child("riderId").value != auth.currentUser?.uid) {
                     tvOrder.text = "Delivery details unavailable"
                     nextStage = null
@@ -202,16 +211,18 @@ class RiderDashboardActivity : AppCompatActivity() {
                     val items = snapshot.child("items").children.joinToString("\n") {
                         "${it.child("name").value ?: "Item"} × ${it.child("quantity").value ?: ""}"
                     }
+                    val pickup = handoffLocation?.let { "Handoff location: $it" }
+                        ?: "Pickup: ${field("restaurantName")}"
                     tvOrder.text = "Order #${orderId.takeLast(6).uppercase()}\n" +
                         "Status: ${status.replace('_', ' ')}\n\n" +
-                        "Pickup: ${field("restaurantName")}\n\n" +
+                        "$pickup\n\n" +
                         "Deliver to: ${field("deliveryAddress")}\n\n$items\n\n" +
                         "Total: EGP ${snapshot.child("total").value ?: "—"}"
                 }
                 updateDeliveryButton()
             }
             override fun onCancelled(error: DatabaseError) {
-                if (currentOrderId != orderId) return
+                if (logoutRequested || currentOrderId != orderId || auth.currentUser == null) return
                 nextStage = null
                 tvOrder.text = "Unable to load delivery: ${error.message}"
                 updateDeliveryButton()
@@ -228,11 +239,12 @@ class RiderDashboardActivity : AppCompatActivity() {
             "DELIVERED" -> "Confirm Delivered"
             else -> "No next stage available"
         }
-        btnDeliveryStage.isEnabled = nextStage != null && !updatingStage &&
+        btnDeliveryStage.isEnabled = !logoutRequested && nextStage != null && !updatingStage &&
             state.running && state.online && state.connected && !state.stopping
     }
 
     private fun advanceDelivery(orderId: String, target: String) {
+        if (logoutRequested || auth.currentUser == null) return
         val repository = deliveries ?: return
         updatingStage = true
         updateDeliveryButton()
@@ -244,7 +256,9 @@ class RiderDashboardActivity : AppCompatActivity() {
         repository.advance(seller, orderId, target)
             .addOnCompleteListener(this) { task ->
                 updatingStage = false
-                if (!task.isSuccessful) showMessage(task.exception?.localizedMessage ?: "Could not save stage")
+                if (!logoutRequested && !task.isSuccessful) {
+                    showMessage(task.exception?.localizedMessage ?: "Could not save stage")
+                }
                 updateDeliveryButton()
             }
     }
@@ -273,7 +287,6 @@ class RiderDashboardActivity : AppCompatActivity() {
         try {
             startService(Intent(this, RiderTrackingService::class.java).setAction(action))
         } catch (error: RuntimeException) {
-            logoutRequested = false
             showMessage("Could not update tracking: ${error.localizedMessage}")
         }
     }
@@ -281,6 +294,7 @@ class RiderDashboardActivity : AppCompatActivity() {
     private fun updateUI() {
         if (!::tvStatus.isInitialized) return
         tvStatus.text = when {
+            logoutRequested -> "SIGNING OUT"
             startRequested -> "STARTING TRACKING"
             state.running && state.stopping -> "GOING OFFLINE"
             state.running && !state.connected -> "NO CONNECTION"
@@ -292,20 +306,28 @@ class RiderDashboardActivity : AppCompatActivity() {
             tvLocation.text = "Latitude: ${state.latitude}\nLongitude: ${state.longitude}"
         }
         btnOnline.text = if (state.running) "Go Offline" else "Go Online"
-        val ready = assignmentLoaded && !startRequested && !state.stopping
-        // Busy riders may restart tracking after an OS stop, but cannot end a shift.
-        btnOnline.isEnabled = ready && (!state.running || !isBusy) && (!state.running || state.connected)
-        btnLogout.isEnabled = ready && !isBusy && (!state.running || state.connected)
-        btnRefresh.isEnabled = state.running && !state.stopping
-        deliveries?.setAvailable(state.running && state.online && state.connected && !state.stopping,
+        val ready = !logoutRequested && assignmentLoaded && !startRequested && !state.stopping
+        btnOnline.isEnabled = ready && (!state.running || state.connected)
+        btnLogout.isEnabled = !logoutRequested
+        btnRefresh.isEnabled = !logoutRequested && state.running && !state.stopping
+        deliveries?.setAvailable(!logoutRequested && state.running && state.online && state.connected && !state.stopping,
             state.latitude, state.longitude)
         updateDeliveryButton()
     }
 
-    private fun finishLogout() {
-        logoutRequested = false
-        auth.signOut()
-        openLogin()
+    private fun requestLogout() {
+        if (logoutRequested) return
+        logoutRequested = true
+        deliveries?.stop()
+        updateUI()
+
+        val service = Intent(this, RiderTrackingService::class.java).setAction(RiderTrackingService.ACTION_LOGOUT)
+        try {
+            startService(service)
+        } catch (_: RuntimeException) {
+            stopService(service)
+            auth.signOut()
+        }
     }
     private fun openLogin() {
         startActivity(Intent(this, RiderLoginActivity::class.java).apply {
@@ -318,7 +340,7 @@ class RiderDashboardActivity : AppCompatActivity() {
     }
     override fun onStart() {
         super.onStart()
-        deliveries?.start()
+        if (!logoutRequested) deliveries?.start()
         if (::tvStatus.isInitialized) updateUI()
     }
     override fun onStop() {
@@ -326,6 +348,7 @@ class RiderDashboardActivity : AppCompatActivity() {
         super.onStop()
     }
     override fun onDestroy() {
+        auth.removeAuthStateListener(authListener)
         assignmentListener?.let { assignmentRef?.removeEventListener(it) }
         jobListener?.let { jobRef?.removeEventListener(it) }
         // The foreground service survives dashboard destruction.

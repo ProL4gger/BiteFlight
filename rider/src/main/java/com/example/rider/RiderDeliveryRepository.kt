@@ -8,6 +8,7 @@ import com.google.firebase.database.*
 
 /** Foreground-only dispatcher. Locks are durable so interrupted claims resume on reopening. */
 class RiderDeliveryRepository(private val uid: String, private val onError: (String) -> Unit) {
+    private val claimableStages = setOf("PLACED", "ASSIGNED", "WAITING_AT_RESTAURANT", "PICKED_UP", "IN_AREA")
     private val database = FirebaseDatabase.getInstance()
     private val lock = database.getReference("delivery/riders").child(uid)
     private val queue = database.getReference("deliveryQueue")
@@ -99,7 +100,12 @@ class RiderDeliveryRepository(private val uid: String, private val onError: (Str
             override fun doTransaction(data: MutableData): Transaction.Result {
                 if (!data.child("currentOrderId").getValue(String::class.java).isNullOrBlank())
                     return Transaction.abort()
-                data.value = mapOf("currentOrderId" to id, "sellerId" to seller)
+                val reservation = mutableMapOf<String, Any>("currentOrderId" to id, "sellerId" to seller)
+                if (candidate.child("handoff").value == true) {
+                    reservation["handoffLat"] = candidate.child("pickupLat").value as Number
+                    reservation["handoffLng"] = candidate.child("pickupLng").value as Number
+                }
+                data.value = reservation
                 return Transaction.success(data)
             }
             override fun onComplete(error: DatabaseError?, committed: Boolean, snapshot: DataSnapshot?) {
@@ -130,7 +136,7 @@ class RiderDeliveryRepository(private val uid: String, private val onError: (Str
                         queue.child(id).removeValue().addOnCompleteListener { working = false }
                     } else working = false
                 }
-                status == "PLACED" -> order.child("riderId").runTransaction(object : Transaction.Handler {
+                status in claimableStages -> order.child("riderId").runTransaction(object : Transaction.Handler {
                     override fun doTransaction(data: MutableData): Transaction.Result {
                         val current = data.getValue(String::class.java)
                         if (!current.isNullOrBlank() && current != uid) return Transaction.abort()
@@ -138,8 +144,11 @@ class RiderDeliveryRepository(private val uid: String, private val onError: (Str
                         return Transaction.success(data)
                     }
                     override fun onComplete(error: DatabaseError?, committed: Boolean, data: DataSnapshot?) {
-                        if (committed && data?.value == uid) markAssigned(order, id)
-                        else release()
+                        if (!committed || data?.value != uid) release()
+                        else if (status == "PLACED") markAssigned(order, id)
+                        else queue.child(id).removeValue().addOnCompleteListener { task ->
+                            finished(if (task.isSuccessful) null else "Could not clear the queue: ${task.exception?.localizedMessage}")
+                        }
                     }
                 }, false)
                 else -> release()

@@ -34,7 +34,7 @@ when several riders compete, the first successful claim wins.
 The rider first reserves `delivery/riders/{uid}` using a transaction. Rules allow
 only one reservation and require fresh online presence. It then claims the
 canonical order's `riderId` using another transaction. Rules allow only the first
-claim on a PLACED order; order contents cannot be changed by riders.
+claim on an unassigned, queued order, including a delivery returned for reassignment.
 
 The two transactions are intentionally separate so clients never need root-level
 read/write access. During a brief reservation window, several riders can reserve
@@ -43,7 +43,8 @@ their reservation and retry. A stopped app can leave a reservation; reopening
 the rider dashboard resumes or releases it. Reservations are not automatically
 reassigned from riders whose app remains closed.
 
-After claiming, the rider sets status ASSIGNED and removes the queue entry.
+After claiming a new order, the rider sets status ASSIGNED. After claiming a
+returned order, the rider resumes its saved stage. Both claims remove the queue entry.
 The assigned dashboard reads the canonical order at
 `orders/{sellerId}/{orderId}`, using the seller ID stored with the reservation.
 There is no new write to the old `delivery/jobs` path.
@@ -58,10 +59,16 @@ addresses by granting rider writes only to riderId, status and updatedAt.
 DELIVERED is saved before the reservation is released; if interrupted, the
 dashboard releases it on reopening. Seller completion controls remain hidden.
 
-Going offline pauses presence writes, publishes offline, then checks the
-reservation. New reservations are denied once presence is offline; an existing
-reservation blocks logout/ending the shift. Use one active device per rider UID;
-the shared presence record is not a multi-device session coordinator.
+Go Offline publishes offline presence and atomically removes the rider from an
+unfinished order, releases the reservation, and adds the order back to the queue.
+The order waits in the queue until another online rider with a visible dashboard
+claims it. For orders already picked up, the new rider's dashboard shows the
+outgoing rider's last recorded location for handoff.
+
+Logout attempts to save offline presence before signing out and keeps the
+assignment available when that rider signs back in. Offline status cannot be
+confirmed immediately if the connection is unavailable. Use one active device
+per rider UID because presence is shared for the account.
 
 ## Buyer alerts
 

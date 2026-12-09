@@ -41,7 +41,7 @@ class RiderTrackingService : Service() {
         const val ACTION_REFRESH = "com.example.rider.REFRESH_TRACKING"
         private const val CHANNEL_ID = "rider_tracking"
         private const val NOTIFICATION_ID = 1001
-        private const val LOGOUT_TIMEOUT_MS = 3_000L
+        private const val LOGOUT_TIMEOUT_MS = 12_000L
         private val mutableState = MutableLiveData(TrackingState())
         val state: LiveData<TrackingState> = mutableState
     }
@@ -60,8 +60,9 @@ class RiderTrackingService : Service() {
     private var failed = false
     private var stopping = false
     private var endingShift = false
-    private var stopChecking = false
+    private var shiftEndTask: Task<Void>? = null
     private var logoutUid: String? = null
+    private var logoutHandoffConfirmed = false
     private var writing = false
     private var generation = 0
     private var presenceMayExist = false
@@ -288,30 +289,24 @@ class RiderTrackingService : Service() {
     }
 
     private fun requestStop() {
-        if (destroyed || stopping || stopChecking) return
+        if (destroyed || stopping || shiftEndTask != null) return
         if (!connected) {
             current = current.copy(error = "Reconnect before going offline so your status can be saved")
             publish()
             return
         }
-        stopChecking = true
         endingShift = true
         generation++
         writing = false
         current = current.copy(stopping = true, online = false, status = "GOING OFFLINE", error = null)
         publish()
-        markOffline().continueWithTask { task ->
-            if (!task.isSuccessful) throw task.exception ?: IllegalStateException("Could not save offline status")
-            handBackDelivery(requireNotNull(uid))
-        }
+        endShift(requireNotNull(uid))
             .addOnSuccessListener {
-                stopChecking = false
                 if (destroyed || logoutUid != null) return@addOnSuccessListener
                 presenceMayExist = false
                 stopSelf()
             }
             .addOnFailureListener {
-                stopChecking = false
                 if (!destroyed && logoutUid == null) {
                     endingShift = false
                     current = current.copy(stopping = false,
@@ -322,15 +317,32 @@ class RiderTrackingService : Service() {
             }
     }
 
+    private fun endShift(riderId: String): Task<Void> {
+        shiftEndTask?.let { return it }
+        val task = markOffline().onSuccessTask {
+            if (destroyed || auth.currentUser?.uid != riderId) {
+                Tasks.forException(IllegalStateException("Rider session ended"))
+            } else {
+                presenceMayExist = false
+                handBackDelivery(riderId)
+            }
+        }
+        shiftEndTask = task
+        task.addOnCompleteListener { shiftEndTask = null }
+        return task
+    }
+
     private fun handBackDelivery(riderId: String): Task<Void> {
         val lock = database.getReference("delivery/riders").child(riderId)
         return lock.get().onSuccessTask { assignment ->
-            if (destroyed || logoutUid != null || !assignment.exists()) return@onSuccessTask Tasks.forResult(null)
+            if (destroyed || auth.currentUser?.uid != riderId || !assignment.exists()) {
+                return@onSuccessTask Tasks.forResult(null)
+            }
             val orderId = requireNotNull(assignment.child("currentOrderId").getValue(String::class.java))
             val sellerId = requireNotNull(assignment.child("sellerId").getValue(String::class.java))
             val orderPath = "orders/$sellerId/$orderId"
             database.getReference(orderPath).get().onSuccessTask orderRead@{ order ->
-                if (destroyed || logoutUid != null) return@orderRead Tasks.forResult(null)
+                if (destroyed || auth.currentUser?.uid != riderId) return@orderRead Tasks.forResult(null)
                 val status = order.child("status").value
                 if (order.child("riderId").value != riderId || status == "DELIVERED" || status == "COMPLETED") {
                     return@orderRead lock.removeValue()
@@ -340,7 +352,7 @@ class RiderTrackingService : Service() {
                     database.getReference("riderPresence").child(riderId).get()
                 } else database.getReference("restaurants").child(sellerId).get()
                 pickup.onSuccessTask pickupRead@{ location ->
-                    if (destroyed || logoutUid != null) return@pickupRead Tasks.forResult(null)
+                    if (destroyed || auth.currentUser?.uid != riderId) return@pickupRead Tasks.forResult(null)
                     val latitude = location.child(if (afterPickup) "latitude" else "lat").value as? Number
                     val longitude = location.child(if (afterPickup) "longitude" else "lng").value as? Number
                     require(latitude != null && longitude != null) { "Pickup location unavailable for reassignment" }
@@ -374,13 +386,13 @@ class RiderTrackingService : Service() {
             presence = database.getReference("riderPresence").child(account)
         }
 
-        // Give presence cleanup a chance to reach Firebase without holding
+        // Give the handoff a chance to reach Firebase without holding
         // the session open if the connection drops or the write stalls.
         handler.postDelayed({ stopSelf() }, LOGOUT_TIMEOUT_MS)
-        stopForLogout()
+        stopForLogout(account)
     }
 
-    private fun stopForLogout() {
+    private fun stopForLogout(riderId: String) {
         stopping = true
         endingShift = true
         generation++
@@ -393,9 +405,9 @@ class RiderTrackingService : Service() {
             stopSelf()
             return
         }
-        markOffline().addOnCompleteListener { task ->
+        endShift(riderId).addOnCompleteListener { task ->
             if (destroyed) return@addOnCompleteListener
-            if (task.isSuccessful) presenceMayExist = false
+            logoutHandoffConfirmed = task.isSuccessful
             stopSelf()
         }
     }
@@ -477,7 +489,14 @@ class RiderTrackingService : Service() {
         }
         stopForeground(STOP_FOREGROUND_REMOVE)
         mutableState.value = current.copy(running = false, online = false, stopping = false, status = "OFFLINE")
-        if (logoutUid != null && auth.currentUser?.uid == logoutUid) auth.signOut()
+        if (logoutUid != null && auth.currentUser?.uid == logoutUid) {
+            auth.signOut()
+            if (!logoutHandoffConfirmed) {
+                android.widget.Toast.makeText(this,
+                    "Signed out. Firebase could not confirm whether your delivery was reassigned.",
+                    android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
         super.onDestroy()
     }
 }

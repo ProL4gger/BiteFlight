@@ -65,9 +65,9 @@ The order waits in the queue until another online rider with a visible dashboard
 claims it. For orders already picked up, the new rider's dashboard shows the
 outgoing rider's last recorded location for handoff.
 
-Logout attempts to save offline presence before signing out and keeps the
-assignment available when that rider signs back in. Offline status cannot be
-confirmed immediately if the connection is unavailable. Use one active device
+Logout uses the same offline and reassignment operation before ending the
+session. If Firebase is unreachable or the operation fails, the app still signs
+out and reports that it could not confirm reassignment. Use one active device
 per rider UID because presence is shared for the account.
 
 ## Buyer alerts
